@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.eggs/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.venv/
+venv/
+
+# Kensho live experiment state (local runs)
+.kensho/
+workspace/
+results.tsv
+
+# OS / Editor
+.DS_Store
+*.swp
+*~
