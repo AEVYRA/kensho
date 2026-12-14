@@ -1,78 +1,102 @@
-# Mathematical Model & Falsification Invariants
+# Mathematical Model & Falsification Invariants (`v0.2.0`)
 
-Kensho turns an autonomous code-mutation loop from a greedy single-split hill climber into a **falsification-driven Popperian ratchet**. Below are the six formal invariants enforced by `kensho/oracle.py`, `kensho/ratchet.py`, and `kensho/laws.py`.
+Kensho transforms an autonomous code-mutation loop from a greedy single-split hill climber into a **falsification-driven Popperian ratchet**. Below are the nine formal invariants enforced by `kensho/oracle.py`, `kensho/stats.py`, `kensho/ratchet.py`, `kensho/laws.py`, and `kensho/capsules.py`.
 
 ---
 
 ## 1. Cryptographic Trust Boundary (`kensho-seal/v1`)
 
-Let $\mathcal{O} = \{o_1, \dots, o_m\}$ be the read-only oracle files and $g_t$ be the mutable genome at trial $t$. At `kensho init`, Kensho records:
+Let $\mathcal{O} = \{o_1, \dots, o_m\}$ be the read-only oracle and functional-check scripts, and let $g_t$ be the mutable genome at trial $t$. At `kensho init`, Kensho records:
 
 $$S_0(o_j) = \operatorname{SHA256}(o_j) \quad \forall o_j \in \mathcal{O}$$
 
-Before every `calibrate`, `eval`, `lease`, `audit`, or `status` operation, Kensho verifies that no $o_j$ is missing, symlinked, or altered ($S_t(o_j) = S_0(o_j)$). Any mismatch raises `OracleTamperError` fail-closed (`rc = 3`). Furthermore, child evaluations execute with `python3 -B` (`PYTHONDONTWRITEBYTECODE=1`) to eliminate same-size sub-second `.pyc` cache collisions during rapid autonomous edits.
+Before every `calibrate`, `eval`, `lease`, `audit`, `exam`, `capsule`, or `status` operation, Kensho verifies that no $o_j$ is missing, replaced by a symlink, or modified ($S_t(o_j) = S_0(o_j)$). Any mismatch raises `OracleTamperError` fail-closed (`rc = 3`). Child processes execute under `python3 -B` (`PYTHONDONTWRITEBYTECODE=1`) to prevent same-size sub-second `.pyc` cache collisions during rapid autonomous mutations.
 
 ---
 
-## 2. Noise-Calibrated Minimum Description Length (MDL) Objective
+## 2. Explicit Separation of Functional Invariants (`BROKEN_INVARIANT` vs. `DISCARDED` vs. `CRASHED`)
 
-Raw validation improvements on stochastic training budgets conflate genuine structural signal with seed variance and code bloat.
+Autonomous optimizers frequently discover degenerate shortcuts that lower a scalar loss by violating task contracts (e.g., mutating hidden state during read-only probes, accepting unauthorized/foreign credentials, or exceeding latency SLAs).
 
-1. **Multi-Seed Noise Floor ($\hat{\sigma}_{\text{seed}}$):** `kensho calibrate` evaluates the anchor genome across $M \ge 2$ distinct seeds $\{s_1, \dots, s_M\}$ on Chamber A (`Dev`) under fixed wall-clock budget $B$, computing sample standard deviation $\hat{\sigma}_{\text{seed}}$.
-2. **Docstring-Exempt AST Complexity ($C(g_t)$):** Let $\operatorname{AST}(g_t)$ be the total Python AST node count of `genome.py` minus module/class/function docstring literal nodes (so documenting scientific insights carries zero penalty).
-3. **Effective Loss & Acceptance Gate:** Relative to reference anchor $g^\star$ with loss $L_{\text{dev}}(g^\star)$ and complexity $C(g^\star)$, candidate $g_t$ has effective loss:
+Kensho separates failure modes into three orthogonal ledger categories:
 
-$$L_{\text{eff}}(g_t) = L_{\text{dev}}(g_t) + \lambda_{\text{mdl}} \cdot \max\!\big(0,\; C(g_t) - C(g^\star)\big)$$
-
-Candidate $g_t$ is accepted (`KEPT` or `LEASE_MERGED`) only if:
-
-$$L_{\text{dev}}(g^\star) - L_{\text{eff}}(g_t) \;\ge\; \max\!\big(\Delta_{\min},\; k_\sigma \cdot \hat{\sigma}_{\text{seed}}\big)$$
+1. **`CRASHED`:** Syntax error, runtime exception, non-finite metric, or wall-clock timeout.
+2. **`BROKEN_INVARIANT`:** The genome ran to completion and produced a finite loss $L_{\text{dev}}(g_t)$, but violated one or more oracle-reported `"invariants"` or external sealed `--checks` assertions (`invariants_ok = false`, `failed_invariants = [...]`). Even if $L_{\text{dev}}(g_t) \ll L_{\text{dev}}(g^\star)$, Kensho immediately rejects and rolls back $g_t$.
+3. **`DISCARDED`:** All functional invariants hold (`invariants_ok = true`), but the candidate failed the statistical, MDL complexity, or horizon-slope selection gate.
 
 ---
 
-## 3. Horizon Scaling Slope ($\alpha$)
+## 3. Two-Stage Sequential Paired CRN Gate (`AB/BA` Common Random Numbers)
 
-Fixed wall-clock budgets (e.g., 5 minutes on a single GPU or 2 seconds on CPU) naturally bias greedy selection toward **short-horizon sprinters**: aggressive learning rates or tiny capacity models that drop loss quickly in the first 30% of the budget and then plateau or diverge.
+Unpaired multi-seed noise thresholds ($k_\sigma \hat{\sigma}_{\text{seed}}$) suffer from a fundamental statistical dilemma: when seed-to-seed difficulty variance $\operatorname{Var}[\eta(s)]$ is large, an unpaired threshold becomes overly conservative (high false-negative rate on genuine moderate improvements), whereas single-seed greedy selection suffers high false-discovery rate (Winner's Curse).
 
-During each run, the oracle emits intermediate trajectory points $\{(t_i, L_i)\}_{i=1}^n$. Over the budget tail $t_i \ge \tau_{\text{tail}} \cdot t_n$ (default $\tau_{\text{tail}} = 0.35$), Kensho fits the power-law exponent via log-log ordinary least squares:
+Under **Common Random Numbers (CRN)** across $M \ge 2$ paired seeds $\mathcal{S} = (s_1, \dots, s_M)$, write:
+
+$$L(g, s_j) = \mu(g) + \eta(s_j) + \epsilon_{g,j}$$
+
+Taking paired differences on each common seed $s_j$ cancels $\eta(s_j)$ identically:
+
+$$d_j = L_{\text{dev}}(g^\star, s_j) - \Big(L_{\text{dev}}(g_t, s_j) + \lambda_{\text{mdl}} \cdot \max\!\big(0,\; C(g_t) - C(g^\star)\big)\Big)$$
+
+To preserve high throughput under fixed compute budgets, Kensho executes a **two-stage sequential gate**:
+
+1. **Stage 1 (Fast Screen):** Evaluate $g_t$ on primary seed $s_1$. Immediately abort on `CRASHED`, `BROKEN_INVARIANT`, diverging tail, or clear single-seed regression $d_1 < -\max(\Delta_{\min}, 1.5\hat{\sigma}_{\text{seed}})$.
+2. **Stage 2 (Balanced `AB/BA` Paired CRN):** Promising candidates are evaluated contemporaneously alongside reference anchor $g^\star$ across all $s_j \in \mathcal{S}$ using alternating `BA` / `AB` execution order (canceling linear CPU thermal/clock drift under wall-clock budgets). Using exact pure-Python regularized incomplete beta quantiles $t_{1-\alpha, M-1}$ (`kensho/stats.py`), candidate $g_t$ is accepted iff:
+
+$$\bar{d} \ge \Delta_{\min}, \qquad \operatorname{LCB}_{1-\alpha}(d) = \bar{d} - t_{1-\alpha, M-1}\frac{s_d}{\sqrt{M}} \ge 0, \qquad \frac{1}{M}\sum_{j=1}^M \mathbb{I}[d_j > 0] \ge \pi_{\min}$$
+
+---
+
+## 4. Docstring-Exempt Minimum Description Length (MDL)
+
+Let $C(g_t)$ be the Python AST node count of `genome.py` excluding module, class, and function docstring literals (so documenting scientific hypotheses carries zero penalty). Every extra AST node above the reference anchor pays $\lambda_{\text{mdl}}$, ensuring micro-gains bought via brittle code bloat yield $d_j < 0$ and are automatically discarded.
+
+---
+
+## 5. Horizon Scaling Slope ($\alpha$)
+
+Over the tail $t_i \ge 0.35 \, t_n$ of each trial's wall-clock budget, Kensho estimates the power-law decay exponent:
 
 $$\alpha \;=\; -\frac{\operatorname{Cov}(\ln t,\; \ln L)}{\operatorname{Var}(\ln t)} \;\approx\; -\frac{d \ln L}{d \ln t}$$
 
-- $\alpha > 0$: loss continues to decay across the tail of the compute budget.
-- $\alpha < -\epsilon_{\text{div}}$ (default $\epsilon_{\text{div}} = 0.015$): the trajectory is actively diverging or overfitting late in the budget window (`diverging_tail = true`), and Kensho rejects the mutation even if its final point beat a weak baseline.
+Trajectories with $\alpha < -\epsilon_{\text{div}}$ (default $\epsilon_{\text{div}} = 0.015$) are flagged `diverging_tail = true` and rejected.
 
 ---
 
-## 4. Bounded Valley-Crossing Leases
-
-Greedy `git reset --hard` ratchets trap agents in local optima whenever an architectural transition $g^\star \to g_{t+1} \to g_{t+2}$ must cross a shallow loss saddle (for example, introducing a new representation before calibrating its discounting or schedule).
+## 6. Bounded Valley-Crossing Leases
 
 A lease $\mathcal{L}(H, S_{\max}, \delta_{\text{valley}})$ freezes pre-valley snapshot $g_{\text{origin}} = g^\star$ for $2 \le S_{\max} \le 3$ steps:
 
-- **Merge (`LEASE_MERGED`):** If at step $s \le S_{\max}$ candidate $g_t$ beats $g_{\text{origin}}$ by the MDL + noise threshold with a non-diverging tail, the valley is crossed and $g^\star \leftarrow g_t$.
-- **Continue (`LEASE_STEP`):** Otherwise, if $s < S_{\max}$ and $L_{\text{eff}}(g_t) - L_{\text{dev}}(g_{\text{origin}}) \le \delta_{\text{valley}}$, $g_t$ remains on disk for the next refinement step.
-- **Prune (`LEASE_PRUNED`):** If the valley corridor $\delta_{\text{valley}}$ is breached or step $S_{\max}$ finishes below threshold, `genome.py` rolls back atomically to $g_{\text{origin}}$ while preserving all intermediate receipts in `.kensho/ledger.jsonl`.
+- **`LEASE_MERGED`:** Candidate crosses the saddle and passes the Paired CRN + MDL gate relative to $g_{\text{origin}}$.
+- **`LEASE_STEP`:** Intermediate step remains within valley corridor $L_{\text{eff}}(g_t) - L_{\text{dev}}(g_{\text{origin}}) \le \delta_{\text{valley}}$ with remaining steps $> 0$.
+- **`LEASE_PRUNED`:** Corridor breached or steps exhausted without beating $g_{\text{origin}}$; `genome.py` rolls back atomically to $g_{\text{origin}}$ while preserving all ledger receipts.
 
 ---
 
-## 5. Two-Chamber Sealed Holdout (`Chamber A` vs. `Chamber B`)
+## 7. Three-Chamber Generalization Hierarchy: `Dev`, Reusable Holdout (`Thresholdout`), and One-Shot `Exam`
 
-When an autonomous agent executes 100+ sequential mutations against a single validation split, adaptive data analysis guarantees eventual validation overfitting (Goodhart's Law).
-
-Kensho separates evaluation into two disjoint chambers:
-
-- **Chamber A (`dev`):** Queried on every `kensho eval` to drive fast hypothesis iteration.
-- **Chamber B (`holdout`):** Never queried during normal steps, and its exact scalar value is redacted from `kensho status`. Every $K$ accepted `dev` wins (`--audit-every K`), Kensho automatically runs Chamber B against the last verified checkpoint $g_{\text{verified}}$:
-  - If $L_{\text{holdout}}(g^\star) \le L_{\text{holdout}}(g_{\text{verified}}) + \max(\tau_{\text{holdout}}, k_\sigma \hat{\sigma}_{\text{seed}})$, Kensho promotes $g_{\text{verified}} \leftarrow g^\star$ (`VERIFIED_ANCHOR`).
-  - Otherwise, Kensho triggers **`HOLDOUT_ROLLBACK`**, restoring `genome.py` and `dev_anchor` to $g_{\text{verified}}$ and marking the intervening pending `dev` trials as `invalidated_trials`.
+1. **Chamber A (`dev`):** Fast iterative falsification chamber.
+2. **Chamber B (`holdout` — Private Reusable Holdout Vault):**
+   - Exact continuous holdout scalars and a 256-bit HMAC key live exclusively inside `.kensho/holdout_vault.json` (`0600`) and are **never** written to `status()`, `state.json`, or `ledger.jsonl` (eliminating continuous float leakage).
+   - Every $K$ accepted Dev wins, Chamber B checks:
+     1. **Paired Holdout Regression Bound:** $L_{\text{hold}}(g^\star) \le L_{\text{hold}}(g_{\text{ver}}) + \tau_H$, where $\tau_H = \max(\tau_{\text{holdout}}, t_{1-\alpha, M-1}\operatorname{SE}_{\text{paired}, H})$ uses *paired* common-seed holdout standard error rather than unpaired cross-seed variance.
+     2. **No-Creep Ceiling:** $L_{\text{hold}}(g^\star) \le \min_{u \le t} L_{\text{hold}}(g_{\text{ver}, u}) + \tau_H$, blocking cumulative $+0.4\tau_H$ ratchet drift across successive audits.
+     3. **`Thresholdout` Generalization-Gap Guard (Dwork et al., 2015):** Compares Dev gain $\Delta_{\text{dev}}$ against Holdout gain $\Delta_{\text{hold}}$ using HMAC-keyed $\operatorname{Laplace}(0, 2\sigma_{\text{thr}})$ threshold jitter. Within-threshold audits deduct `1` query from `holdout_budget_remaining`; overfit breaches trigger **`HOLDOUT_ROLLBACK`** and deduct penalty cost `4`. Exhausting the budget raises `HoldoutBudgetExhaustedError`.
+3. **Chamber C (`exam` — One-Shot Post-Freeze Ceremony):**
+   `kensho exam` evaluates `baseline_anchor.py` (`trial-0000`) and `verified_anchor.py` via interleaved `AB/BA` Paired CRN on a third disjoint blind split (`--chamber exam`), writes `.kensho/exam_receipt.json`, and permanently locks the workspace (`ExamAlreadyOpenedError` on any subsequent `eval`, `audit`, `lease`, or second `exam`).
 
 ---
 
-## 6. Evidence-Linked Domain Theory (`laws.md`)
+## 8. Executable Popperian Domain Laws (`laws.md`)
 
-To prevent both memory loss across sessions and unbounded prompt bloat ("context rot"), `laws.md` enforces two programmatic constraints (`kensho verify-laws`):
+In addition to the `<= 16,384` byte ceiling and ledger citation/polarity/rollback checks, Kensho `v0.2.0` compiles executable predicates `[check: <expr>]`:
 
-1. **Hard Information Ceiling:** `len(laws.md.encode("utf-8")) <= 16,384` bytes, forcing the agent to synthesize general laws rather than appending raw logs.
-2. **Ledger Citation & Polarity Verification:**
-   - Every `- [CONFIRMED] <ID>: ... (evidence: trial-XXXX)` must cite existing accepted trials (`BASELINE`, `KEPT`, `LEASE_MERGED`, `VERIFIED_ANCHOR`) and **must not** cite any trial invalidated by a subsequent `HOLDOUT_ROLLBACK`.
-   - Every `- [FALSIFIED] <ID>: ... (evidence: trial-YYYY)` must cite at least one rejected or rolled-back receipt (`DISCARDED`, `LEASE_PRUNED`, `HOLDOUT_ROLLBACK`, `CRASHED`).
+- Evaluated via a strict whitelist AST interpreter (`0` `eval()` / `exec()`, bounded AST depth, read-only `trial.*` and `baseline.*` views).
+- **Empirical Adequacy:** `[check: <expr>]` must evaluate to `True` on the cited ledger trial(s).
+- **Popperian Demarcation (Anti-Tautology):** `[check: <expr>]` is also evaluated across a diverse counterfactual boundary grid and **must evaluate to `False` on at least one counterfactual**, rejecting unfalsifiable tautologies such as `[check: 1 == 1]` or `[check: trial.dev_loss >= 0 or trial.dev_loss < 0]`.
+
+---
+
+## 9. Portable Replication Capsules (`kensho-replication-capsule/v2`)
+
+`kensho capsule export` bundles canonical metadata, generic OS/CPU architecture descriptors (zero private hostnames or paths), sealed oracle SHA-256 digests, reference/parent/candidate genome sources, paired seeds, and cited Popperian laws into a content-addressed `sha256:...` JSON capsule. On any target machine (`x86_64 <-> arm64`), `kensho capsule verify` validates the capsule and oracle hashes, runs live interleaved `AB/BA` Paired CRN in an isolated temporary directory, re-executes all bundled `[check: ...]` law predicates on the replicated measurements, and emits a signed `sha256:...` Replication Receipt (`REPLICATED` | `EFFECT_VANISHED` | `INVARIANT_BROKEN` | `LAW_PREDICATE_FAILED`).

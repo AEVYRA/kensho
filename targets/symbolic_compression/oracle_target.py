@@ -61,6 +61,15 @@ POOLS: dict[str, dict[str, tuple[str, ...]]] = {
         "node": ("vault-north", "vault-south", "anchor-prime"),
         "status": ("VERIFIED_ANCHOR", "HOLDOUT_ROLLBACK", "KEPT"),
     },
+    "exam": {
+        "fn": ("orthogonalize_basis", "reconcile_envelope", "certify_martingale", "factorize_kernel"),
+        "cls": ("Borel", "Doob", "Rissanen", "Jeffreys"),
+        "arg": ("eta", "zeta", "nu", "margin", "stride"),
+        "concept": ("universal prequential mixture", "martingale concentration", "blind post-freeze exam"),
+        "phenom": ("context-tree weighting", "interpolated Kneser-Ney", "structural class conditioning"),
+        "node": ("exam-west", "exam-core", "blind-gate"),
+        "status": ("CHAMBER_C_EXAM", "REPLICATED", "VERIFIED_ANCHOR"),
+    },
 }
 
 
@@ -76,11 +85,13 @@ def _build_corpus(split: str, target_bytes: int) -> bytes:
         "train": ("bounds", "stabilizes", "contracts", "regularizes", "filters", "compresses"),
         "dev": ("constrains", "damps", "concentrates", "calibrates", "projects", "anchors"),
         "holdout": ("governs", "sharpens", "conserves", "renormalizes", "verifies", "prunes"),
+        "exam": ("certifies", "orthogonalizes", "concentrates", "bounds", "separates", "validates"),
     }
     adjs_by_split = {
         "train": ("causal", "ergodic", "prequential", "stochastic", "compact", "bounded"),
         "dev": ("empirical", "bayesian", "stationary", "adaptive", "monotone", "sparse"),
         "holdout": ("asymptotic", "invariant", "structural", "minimal", "analytic", "sealed"),
+        "exam": ("blind", "martingale", "universal", "calibrated", "orthogonal", "certified"),
     }
     nouns = (
         "entropy", "posterior", "trajectory", "simplex", "gradient", "manifold",
@@ -91,7 +102,7 @@ def _build_corpus(split: str, target_bytes: int) -> bytes:
 
     chunks: list[str] = []
     total = 0
-    seq = 100 + (0 if split == "train" else 4000 if split == "dev" else 9000)
+    seq = 100 + (0 if split == "train" else 4000 if split == "dev" else 9000 if split == "holdout" else 15000)
 
     while total < target_bytes:
         mode = rng.choice(("code", "prose", "telemetry", "expr", "prose"))
@@ -154,15 +165,23 @@ def _build_corpus(split: str, target_bytes: int) -> bytes:
 
 
 def _load_genome(genome_path: Path) -> Any:
-    spec = importlib.util.spec_from_file_location("kensho_mutable_genome", str(genome_path))
-    if spec is None or spec.loader is None:
-        raise RuntimeError(f"Unable to load genome from {genome_path}")
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules["kensho_mutable_genome"] = mod
-    spec.loader.exec_module(mod)
-    if not hasattr(mod, "BytePredictor"):
-        raise AttributeError("genome.py must define class `BytePredictor`")
-    return mod
+    saved_argv = list(sys.argv)
+    saved_main = sys.modules.pop("__main__", None)
+    try:
+        sys.argv = ["genome.py"]
+        spec = importlib.util.spec_from_file_location("kensho_mutable_genome", str(genome_path))
+        if spec is None or spec.loader is None:
+            raise RuntimeError(f"Unable to load genome from {genome_path}")
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules["kensho_mutable_genome"] = mod
+        spec.loader.exec_module(mod)
+        if not hasattr(mod, "BytePredictor"):
+            raise AttributeError("genome.py must define class `BytePredictor`")
+        return mod
+    finally:
+        sys.argv = saved_argv
+        if saved_main is not None:
+            sys.modules["__main__"] = saved_main
 
 
 def _score_stream(model: Any, data: bytes, *, allow_observe: bool) -> float:
@@ -193,27 +212,53 @@ def _score_stream(model: Any, data: bytes, *, allow_observe: bool) -> float:
     return total_bits / n
 
 
+def _verify_functional_invariants(model: Any, sample_ctx: bytes, val_bpb: float) -> list[str]:
+    failed: list[str] = []
+    # Invariant 1: predict_probs(ctx) must be query-idempotent (no hidden state mutation during probe)
+    p1 = [float(x) for x in model.predict_probs(sample_ctx)]
+    p2 = [float(x) for x in model.predict_probs(sample_ctx)]
+    s1 = sum(p1)
+    s2 = sum(p2)
+    if s1 > 0.0 and s2 > 0.0:
+        max_diff = max(abs(a / s1 - b / s2) for a, b in zip(p1, p2))
+        if max_diff > 1e-9:
+            failed.append("predict_probs_must_be_pure_without_observe_byte")
+    # Invariant 2: non-degenerate catastrophic cross-entropy ceiling (uniform byte model is 8.0 bpb)
+    if val_bpb > 8.5:
+        failed.append("catastrophic_entropy_above_uniform_ceiling")
+    return failed
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--genome", type=Path, required=True)
-    ap.add_argument("--chamber", choices=("dev", "holdout"), required=True)
+    ap.add_argument("--chamber", choices=("dev", "holdout", "exam"), required=True)
     ap.add_argument("--seed", type=int, default=11)
     ap.add_argument("--budget-seconds", type=float, default=2.0)
     args = ap.parse_args()
 
+    chamber_name = str(args.chamber)
+    seed_val = int(args.seed)
+    budget_s = float(args.budget_seconds)
+    genome_file = args.genome.resolve()
+
     train_data = _build_corpus("train", 72_000)
     probe_data = train_data[-1_536:]
     fit_pool = train_data[:-1_536]
-    eval_data = _build_corpus(args.chamber, 6_144)
-
-    mod = _load_genome(args.genome.resolve())
-    rng = random.Random(args.seed)
-    model = mod.BytePredictor(seed=args.seed)
 
     t0 = time.monotonic()
-    # Reserve wall-clock time for causal evaluation; allocate ~65% to iterative training
-    train_budget = max(0.15, float(args.budget_seconds) * 0.65)
-    checkpoints = [train_budget * frac for frac in (0.15, 0.32, 0.50, 0.70, 0.88, 1.00)]
+    mod = _load_genome(genome_file)
+    rng = random.Random(seed_val)
+    model = mod.BytePredictor(seed=seed_val)
+    init_elapsed = time.monotonic() - t0
+    if init_elapsed > max(1.5, budget_s * 1.2):
+        raise RuntimeError(f"Genome import/__init__ exceeded budget ({init_elapsed:.3f}s)")
+
+    eval_data = _build_corpus(chamber_name, 6_144)
+
+    # Reserve wall-clock time for causal evaluation; deduct import/__init__ cost from train_budget
+    full_train_window = max(0.15, budget_s * 0.65)
+    checkpoints = [full_train_window * frac for frac in (0.15, 0.32, 0.50, 0.70, 0.88, 1.00)]
     next_ckpt_idx = 0
     curve: list[list[float]] = []
 
@@ -223,7 +268,7 @@ def main() -> int:
 
     while True:
         elapsed = time.monotonic() - t0
-        if elapsed >= train_budget:
+        if elapsed >= full_train_window:
             break
         offset = rng.randrange(0, max_start)
         batch = fit_pool[offset : offset + chunk_len]
@@ -243,6 +288,7 @@ def main() -> int:
             curve.append([round(max(elapsed, 1e-4), 4), round(probe_bpb, 6)])
 
     val_bpb = _score_stream(model, eval_data, allow_observe=True)
+    failed_invs = _verify_functional_invariants(model, eval_data[:32], val_bpb)
     total_elapsed = time.monotonic() - t0
 
     out = {
@@ -251,6 +297,10 @@ def main() -> int:
         "steps": steps,
         "elapsed_s": round(total_elapsed, 4),
         "curve": curve,
+        "invariants": {
+            "ok": len(failed_invs) == 0,
+            "failed": failed_invs,
+        },
     }
     print(json.dumps(out))
     return 0

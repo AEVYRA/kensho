@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "kensho-autoresearch"
-version = "0.1.0"
-description = "Kensho (検証 / 見性) — Falsification-driven autonomous research loop with two-chamber holdout protection, valley-crossing leases, and compiled domain laws."
+version = "0.2.0"
+description = "Kensho (検証 / 見性) — Falsification-driven autonomous research loop with Paired CRN gates, Reusable Holdout (Thresholdout), executable Popperian laws, and Replication Capsules."
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.11"
