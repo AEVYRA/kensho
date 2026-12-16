@@ -10,6 +10,38 @@ readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.11"
 dependencies = []
+authors = [{ name = "AEVYRA" }]
+keywords = [
+    "autonomous-research",
+    "autoresearch",
+    "falsification",
+    "popper",
+    "common-random-numbers",
+    "paired-crn",
+    "thresholdout",
+    "holdout",
+    "mdl",
+    "compression",
+    "bpb",
+    "llm",
+    "replication",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: POSIX",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+
+[project.urls]
+Repository = "https://github.com/AEVYRA/kensho"
+Issues = "https://github.com/AEVYRA/kensho/issues"
+Changelog = "https://github.com/AEVYRA/kensho/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 neural = ["torch>=2.2"]

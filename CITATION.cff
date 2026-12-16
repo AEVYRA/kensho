@@ -1,0 +1,24 @@
+cff-version: 1.2.0
+message: "If you use Kensho in your research, please cite it as below."
+title: "Kensho: Falsification-Driven Autonomous Research Loop"
+abstract: >-
+  Kensho extends the autonomous overnight research loop with two-stage paired
+  CRN gates, a three-chamber generalization hierarchy (Dev + Reusable Holdout
+  Thresholdout + one-shot blind Exam), functional-invariant separation,
+  executable Popperian laws, and portable replication capsules.
+type: software
+version: 0.2.0
+date-released: "2026-12-14"
+authors:
+  - name: "AEVYRA"
+repository-code: "https://github.com/AEVYRA/kensho"
+url: "https://github.com/AEVYRA/kensho"
+license: MIT
+keywords:
+  - autonomous research
+  - falsification
+  - common random numbers
+  - thresholdout
+  - holdout
+  - MDL
+  - replication

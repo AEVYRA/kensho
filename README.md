@@ -5,11 +5,13 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)](pyproject.toml)
 [![Core Dependencies: 0](https://img.shields.io/badge/Core_Dependencies-0_(stdlib)-2ea44f.svg)](pyproject.toml)
+[![Tests](https://github.com/AEVYRA/kensho/actions/workflows/tests.yml/badge.svg)](https://github.com/AEVYRA/kensho/actions/workflows/tests.yml)
+[![Release](https://img.shields.io/github/v/release/AEVYRA/kensho)](https://github.com/AEVYRA/kensho/releases)
 
 > *`検証` (kenshō) — experimental verification and falsification.*
 > *`見性` (kenshō) — seeing directly into underlying structure rather than surface noise.*
 
-**[Русское руководство (`docs/guide-ru.md`)](docs/guide-ru.md)** · **[Math & Formal Invariants (`docs/math-and-invariants.md`)](docs/math-and-invariants.md)** · **[Agent Protocol (`program.md`)](program.md)**
+**[Русское руководство (`docs/guide-ru.md`)](docs/guide-ru.md)** · **[Math & Formal Invariants (`docs/math-and-invariants.md`)](docs/math-and-invariants.md)** · **[Agent Protocol (`program.md`)](program.md)** · **[Changelog](CHANGELOG.md)**
 
 ---
 
@@ -62,6 +64,19 @@ Across **dozens to hundreds of overnight autonomous mutations**, however, seven 
 
 ---
 
+## Installation & Requirements
+
+- **Python 3.11+** (developed and CI-tested on 3.11 / 3.12 / 3.13).
+- **Core: zero external dependencies** — the whole `kensho/` package runs on the standard library alone.
+- Optional extras: `pip install -e '.[neural]'` adds PyTorch ≥ 2.2 for the
+  `targets/neural_sequence/` cartridge; `pip install -e '.[dev]'` adds pytest.
+
+```bash
+pip install -e .        # core (stdlib only)
+```
+
+---
+
 ## 60-Second Quickstart (Zero Dependencies, Python 3.11+ Stdlib Only)
 
 ```bash
@@ -84,6 +99,22 @@ kensho exam
 
 ## Empirical Benchmark Breakthrough (`symbolic_compression`, `0.75s` Wall-Clock Budget)
 
+### Results at a glance (`v0.2.0` vs `v0.1.0`, `0.75s`/trial, paired seeds `11, 29, 47`)
+
+| Split / Chamber | Baseline | `v0.1.0` | **`v0.2.0` champion** |
+|---|---:|---:|---:|
+| Chamber A: `Dev` | `5.006990 bpb` | `1.503405 bpb` | **`1.069727 bpb`** |
+| Chamber B: sealed `Holdout` | `5.007124 bpb` | ~`1.53 bpb` | **`1.165468 bpb`** |
+| Replication capsule (fresh seeds `101, 103, 107, 109`) | `5.007011 bpb` | — | **`1.163089 bpb`** (`REPLICATED`, `p < 10^-6`) |
+| Chamber C: one-shot blind `Exam` | `4.948951 bpb` | — | **`1.125834 bpb`** (`t = 634.55`) |
+
+Safety ablation (equal-CPU budget, 24 starts × 4 modes): surviving FDR **`13.64%`**
+vs `66.06%` / `64.08%` (greedy autoresearch) / `48.15%` (`v0.1.0`); broken
+functional invariants **`0/24`** vs `83.3–87.5%` / `25.0%`; blind-Exam risk
+`0.1298` (2.8–3.7× better than all alternatives).
+
+### Milestone ledger (40-trial autonomous campaign)
+
 Starting from the `5.006990 bpb` Order-0/1 baseline under a strict `0.75s` CPU budget across Paired CRN seeds `(11, 29, 47)`, a 40-trial `v0.2.0` campaign progressed through online prequential adaptation, per-order prior/live count pooling, **Moffat PPM Prediction Exclusion**, **Digit-Equivalence Skeleton Conditioning (`'0'..'9' -> '#'`)**, post-decimal uniform digit pooling, and geometric `5+5` order spacing—surpassing the `v0.1.0` `1.503405 bpb` benchmark by **`-0.4337 bpb` on `Dev`** and achieving **`1.125834 bpb` on the new one-shot blind `Exam` split** (`-0.3776 bpb` below `v0.1.0`'s final score):
 
 | Milestone Trial | Verdict | `Dev` (`val_bpb`) | Paired 95% LCB Gain | AST Nodes | Mechanism / Falsified Boundary |
@@ -97,7 +128,7 @@ Starting from the `5.006990 bpb` Order-0/1 baseline under a strict `0.75s` CPU b
 | `trial-0022` | `BROKEN_INVARIANT` | `1.379710` | — *(rejected)* | `932` | Stateful `predict_probs` query mutation caught by purity invariant |
 | `trial-0023` | `LEASE_MERGED` | `1.148545` | `+0.169080` | `1225` | 2-step lease merged on Step 1: Digit-Equivalence Skeleton (`'0'-'9' -> '#'`) |
 | `trial-0028` / `0029` | `VERIFIED_ANCHOR` | `1.119670` | `+0.005729` | `1058` | Uniform post-decimal digit pooling + `-213` AST Occam trim |
-| `trial-0036` / `0040` | `VERIFIED_ANCHOR` | **`1.069727`** | `+0.017436` | **`970`** | Geometric `5+5` orders (`EX: 7..1`, `SK: 18..3`); `12/12` laws PASS; `Holdout` `1.165468 bpb` (`1.161146 bpb` 4-seed capsule) |
+| `trial-0036` / `0040` | `VERIFIED_ANCHOR` | **`1.069727`** | `+0.017436` | **`970`** | Geometric `5+5` orders (`EX: 7..1`, `SK: 18..3`); `12/12` laws PASS; `Holdout` `1.165468 bpb` (`1.163089 bpb` 4-seed capsule, `REPLICATED`) |
 | `trial-0041` | `CHAMBER_C_EXAM` | **`1.125834`** *(Exam)* | **`+3.724151`** | **`970`** | One-shot blind `Exam` (`4.948951` $\to$ **`1.125834 bpb`**, $t = 634.55$); workspace frozen |
 
 ---
@@ -139,7 +170,45 @@ tests/
   test_kensho_v02.py   # 10 v0.2.0 statistical, invariant, Thresholdout, Exam, law, capsule & red-team tests
 program.md             # Drop-in autonomous scientist instructions for coding agents
 NOTICE.md              # Provenance & attribution to `karpathy/autoresearch`
+CHANGELOG.md           # Release history (Keep a Changelog)
+SECURITY.md            # Vulnerability reporting & trust model
+CITATION.cff           # Machine-readable citation
 LICENSE                # MIT
+.github/workflows/tests.yml  # CI: unittest matrix on push/PR
+```
+
+---
+
+## CLI Reference
+
+| Command | Purpose |
+|---|---|
+| `kensho init` | Initialize + SHA-256-seal a research workspace (`--target`, `--budget`, `--paired-seeds`, `--audit-every`, `--require-law-predicates`) |
+| `kensho calibrate` | Measure the multi-seed noise floor (`sigma_seed`) on the current anchor |
+| `kensho eval --hypothesis "..."` | Evaluate the current `genome.py` against the sealed oracle and ratchet (two-stage Paired CRN gate) |
+| `kensho lease start --steps 2..3 --max-drop δ` | Open a bounded multi-step valley-crossing lease (`lease abort` to roll back) |
+| `kensho audit` | Trigger a sealed Chamber B (Reusable Holdout / `Thresholdout`) audit |
+| `kensho exam` | Open the **one-shot** post-freeze blind Chamber C and permanently lock the workspace |
+| `kensho verify-laws --require-predicates` | Validate `laws.md` byte ceiling, citations, polarity, and Popperian `[check:]` predicates |
+| `kensho capsule export --out file.json` | Export a portable Replication Capsule of the current champion |
+| `kensho capsule verify file.json` | Verify a capsule on another machine via live interleaved `AB/BA` Paired CRN |
+| `kensho status` | Anchors, noise floor, remaining holdout budget, exam lock, theory health |
+
+---
+
+## Reproducing & Verifying Results
+
+```bash
+# 1. The test suite (19 tests: statistics, invariants, Thresholdout, Exam, laws, capsules, red-team)
+python3 -m unittest discover -s tests -v
+
+# 2. Re-run a fresh autonomous campaign on the compression cartridge
+kensho init --target symbolic_compression --budget 0.75 --paired-seeds 11,29,47 --audit-every 4 --require-law-predicates
+# ... point your agent at program.md + laws.md and iterate `kensho eval` ...
+
+# 3. Verify a published claim cross-machine: export a capsule here, verify it there
+kensho capsule export --out capsule.json        # machine A
+kensho capsule verify capsule.json               # machine B (x86_64 <-> arm64)
 ```
 
 ---
@@ -148,6 +217,34 @@ LICENSE                # MIT
 
 ```bash
 python3 -m unittest discover -s tests -v
+```
+
+CI runs this suite on every push and PR (Python 3.11 / 3.12 / 3.13 — see
+[`.github/workflows/tests.yml`](.github/workflows/tests.yml)).
+
+---
+
+## Documentation
+
+- [Math & Formal Invariants](docs/math-and-invariants.md) — the nine invariants with equations.
+- [Русское руководство](docs/guide-ru.md) — full guide in Russian.
+- [Agent Protocol (`program.md`)](program.md) — drop-in instructions for autonomous coding agents.
+- [Provenance & Attribution (`NOTICE.md`)](NOTICE.md) — clean-room relationship to `karpathy/autoresearch`.
+- [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [Security Policy](SECURITY.md) · [Citation](CITATION.cff)
+
+## Citing Kensho
+
+If you use Kensho in your research, please cite it — see [`CITATION.cff`](CITATION.cff):
+
+```bibtex
+@software{kensho2026,
+  title  = {Kensho: Falsification-Driven Autonomous Research Loop},
+  author = {{AEVYRA}},
+  year   = {2026},
+  version = {0.2.0},
+  url    = {https://github.com/AEVYRA/kensho},
+  license = {MIT}
+}
 ```
 
 ---
