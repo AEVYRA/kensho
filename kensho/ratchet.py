@@ -62,15 +62,46 @@ def _read_json(path: Path) -> dict[str, Any]:
 
 
 def _write_json(path: Path, data: dict[str, Any], *, private: bool = False) -> None:
+    """Atomically replace ``path`` with ``data`` as JSON.
+
+    Each writer gets its own temporary file in the destination directory, so
+    concurrent writers cannot collide on a shared ``<name>.tmp`` path (one
+    writer's ``replace`` used to remove the tmp file out from under the
+    others, raising ``FileNotFoundError`` and losing their writes). The
+    rename itself is atomic, so readers only ever see a complete document.
+
+    This does not serialize read-modify-write cycles: two writers that both
+    read the old state and write back their own version still race, with the
+    last rename winning. Guarding that needs a workspace lock, which is a
+    separate change.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    if private:
+    payload = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+    # O_EXCL with a random suffix: no two writers share a tmp path, and the
+    # mode matches what write_text would have produced (0o666 & umask, or
+    # 0o600 for private files) instead of mkstemp's unconditional 0o600.
+    while True:
+        tmp = path.parent / f"{path.name}.{secrets.token_hex(8)}.tmp"
         try:
-            os.chmod(tmp, 0o600)
-        except OSError:
-            pass
-    tmp.replace(path)
+            fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY,
+                         0o600 if private else 0o666)
+            break
+        except FileExistsError:
+            continue
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            if private and hasattr(os, "fchmod"):
+                # os.open's mode is masked by umask, which can strip even
+                # owner read (umask 0o400 -> write-only 0o200 vault). The
+                # tmp file was created with no group/other access; now pin
+                # the exact owner read/write mode before publishing, as
+                # the old chmod did.
+                os.fchmod(f.fileno(), 0o600)
+            f.write(payload)
+        tmp.replace(path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def _append_jsonl(path: Path, record: dict[str, Any]) -> None:

@@ -2,12 +2,16 @@
 from __future__ import annotations
 
 import contextlib
+from concurrent.futures import ThreadPoolExecutor
 import io
 import json
+import os
 from pathlib import Path
+import stat
 import tempfile
 import textwrap
 import unittest
+from unittest import mock
 
 from kensho.capsules import CapsuleIntegrityError, verify_replication_capsule
 from kensho.cli import main as cli_main
@@ -17,6 +21,7 @@ from kensho.ratchet import (
     ExamAlreadyOpenedError,
     HoldoutBudgetExhaustedError,
     KenshoWorkspace,
+    _write_json,
     load_ledger,
 )
 from kensho.stats import student_t_cdf, student_t_quantile
@@ -601,6 +606,73 @@ class KenshoV02Tests(unittest.TestCase):
                 laws_p.write_text("# Laws\n" + bad_law, encoding="utf-8")
                 chk = verify_laws(laws_p, load_ledger(tmp), require_predicates=True)
                 self.assertFalse(chk["ok"], msg=f"Expected failure for {bad_law!r}, got {chk}")
+
+
+class ConcurrentWriteJsonTests(unittest.TestCase):
+    def test_concurrent_writers_do_not_collide_on_tmp_path(self) -> None:
+        # Regression: every writer used the same "<name>.tmp" path, so one
+        # writer's rename removed the tmp file out from under the others and
+        # their writes died with FileNotFoundError.
+        with tempfile.TemporaryDirectory() as td:
+            target = Path(td) / "state.json"
+
+            def write(writer: int) -> None:
+                for _ in range(50):
+                    _write_json(target, {"writer": writer, "blob": "x" * 2000})
+
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                list(pool.map(write, range(8)))
+
+            final = json.loads(target.read_text(encoding="utf-8"))
+            self.assertIn(final["writer"], range(8))
+            self.assertEqual(final["blob"], "x" * 2000)
+            self.assertEqual(list(Path(td).glob("*.tmp")), [])
+
+    @unittest.skipUnless(os.name == "posix", "umask/mode semantics are POSIX")
+    def test_private_write_is_exactly_0600_despite_umask(self) -> None:
+        # Regression (Athena's review of PR #2): os.open's mode is masked
+        # by umask, so under umask 0o400 a private file came out 0o200
+        # (write-only) and could not be read back. The old code chmod'ed
+        # to 0o600 before publishing; the fix must preserve that.
+        with tempfile.TemporaryDirectory() as td:
+            target = Path(td) / "vault.json"
+            old_umask = os.umask(0o400)
+            try:
+                _write_json(target, {"secret": 1}, private=True)
+            finally:
+                os.umask(old_umask)
+            self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
+            self.assertEqual(
+                json.loads(target.read_text(encoding="utf-8")), {"secret": 1}
+            )
+
+    @unittest.skipUnless(os.name == "posix", "umask/mode semantics are POSIX")
+    def test_normal_write_keeps_umask_mode(self) -> None:
+        # The fix must not silently privatize ordinary state files:
+        # 0o666 & ~0o022 = 0o644, as write_text would have produced.
+        with tempfile.TemporaryDirectory() as td:
+            target = Path(td) / "state.json"
+            old_umask = os.umask(0o022)
+            try:
+                _write_json(target, {"writer": 1})
+            finally:
+                os.umask(old_umask)
+            self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o644)
+
+    def test_failed_replace_leaves_target_and_no_tmp(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            target = Path(td) / "state.json"
+            _write_json(target, {"writer": "original"})
+            with mock.patch.object(
+                Path, "replace", side_effect=OSError("forced failure")
+            ):
+                with self.assertRaises(OSError):
+                    _write_json(target, {"writer": "new"})
+            self.assertEqual(
+                json.loads(target.read_text(encoding="utf-8")),
+                {"writer": "original"},
+            )
+            self.assertEqual(list(Path(td).glob("*.tmp")), [])
 
 
 if __name__ == "__main__":
