@@ -4,6 +4,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
 import tempfile
 import textwrap
@@ -295,6 +296,40 @@ class KenshoCoreTests(unittest.TestCase):
             self.assertEqual(rec["verdict"], "CRASHED")
             self.assertIn("class BytePredictor", genome_p.read_text(encoding="utf-8"))
             self.assertNotIn("[-1.0]", genome_p.read_text(encoding="utf-8"))
+
+    def test_10_oracle_child_env_excludes_injection_keys(self) -> None:
+        """PYTHONPATH/LD_LIBRARY_PATH must not leak into the sealed oracle child.
+
+        Regression: _SAFE_ENV_KEYS used to forward PYTHONPATH, LD_LIBRARY_PATH
+        and DYLD_LIBRARY_PATH, so a hostile module placed on PYTHONPATH was
+        imported by the oracle subprocess despite the oracle file being sealed.
+        """
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ws, _, _ = self._setup_mock_workspace(root)
+            evil = root / "evil"
+            evil.mkdir()
+            marker = root / "evil_marker.txt"
+            (evil / "json.py").write_text(
+                "with open(%r, 'w') as _f:\n    _f.write('injected')\n" % str(marker)
+                + "import importlib.util as _ilu, sys as _sys, sysconfig as _sc\n"
+                + "_std = _sc.get_paths()['stdlib']\n"
+                + "_spec = _ilu.spec_from_file_location('json', _std + '/json/__init__.py', submodule_search_locations=[_std + '/json'])\n"
+                + "_mod = _ilu.module_from_spec(_spec); _sys.modules[__name__] = _mod; _spec.loader.exec_module(_mod)\n"
+                + "globals().update(_mod.__dict__)\n",
+                encoding="utf-8",
+            )
+            old = os.environ.get("PYTHONPATH")
+            os.environ["PYTHONPATH"] = str(evil)
+            try:
+                ws.evaluate(hypothesis="PYTHONPATH injection attempt")
+            finally:
+                if old is None:
+                    os.environ.pop("PYTHONPATH", None)
+                else:
+                    os.environ["PYTHONPATH"] = old
+            self.assertFalse(marker.exists(), "oracle child imported a module from PYTHONPATH")
+
 
 
 if __name__ == "__main__":
