@@ -90,6 +90,13 @@ def _write_json(path: Path, data: dict[str, Any], *, private: bool = False) -> N
             continue
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
+            if private and hasattr(os, "fchmod"):
+                # os.open's mode is masked by umask, which can strip even
+                # owner read (umask 0o400 -> write-only 0o200 vault). The
+                # tmp file was created with no group/other access; now pin
+                # the exact owner read/write mode before publishing, as
+                # the old chmod did.
+                os.fchmod(f.fileno(), 0o600)
             f.write(payload)
         tmp.replace(path)
     except BaseException:
