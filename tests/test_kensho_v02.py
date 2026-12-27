@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+from concurrent.futures import ThreadPoolExecutor
 import io
 import json
 from pathlib import Path
@@ -17,6 +18,7 @@ from kensho.ratchet import (
     ExamAlreadyOpenedError,
     HoldoutBudgetExhaustedError,
     KenshoWorkspace,
+    _write_json,
     load_ledger,
 )
 from kensho.stats import student_t_cdf, student_t_quantile
@@ -601,6 +603,27 @@ class KenshoV02Tests(unittest.TestCase):
                 laws_p.write_text("# Laws\n" + bad_law, encoding="utf-8")
                 chk = verify_laws(laws_p, load_ledger(tmp), require_predicates=True)
                 self.assertFalse(chk["ok"], msg=f"Expected failure for {bad_law!r}, got {chk}")
+
+
+class ConcurrentWriteJsonTests(unittest.TestCase):
+    def test_concurrent_writers_do_not_collide_on_tmp_path(self) -> None:
+        # Regression: every writer used the same "<name>.tmp" path, so one
+        # writer's rename removed the tmp file out from under the others and
+        # their writes died with FileNotFoundError.
+        with tempfile.TemporaryDirectory() as td:
+            target = Path(td) / "state.json"
+
+            def write(writer: int) -> None:
+                for _ in range(50):
+                    _write_json(target, {"writer": writer, "blob": "x" * 2000})
+
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                list(pool.map(write, range(8)))
+
+            final = json.loads(target.read_text(encoding="utf-8"))
+            self.assertIn(final["writer"], range(8))
+            self.assertEqual(final["blob"], "x" * 2000)
+            self.assertEqual(list(Path(td).glob("*.tmp")), [])
 
 
 if __name__ == "__main__":
