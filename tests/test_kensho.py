@@ -4,6 +4,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import math
 import os
 from pathlib import Path
 import tempfile
@@ -12,7 +13,7 @@ import unittest
 
 from kensho.cli import main as cli_main
 from kensho.laws import verify_laws
-from kensho.oracle import OracleTamperError, compute_horizon_slope, measure_complexity
+from kensho.oracle import OracleTamperError, _build_isolated_env, compute_horizon_slope, measure_complexity
 from kensho.ratchet import KenshoWorkspace, load_ledger
 
 
@@ -322,13 +323,42 @@ class KenshoCoreTests(unittest.TestCase):
             old = os.environ.get("PYTHONPATH")
             os.environ["PYTHONPATH"] = str(evil)
             try:
-                ws.evaluate(hypothesis="PYTHONPATH injection attempt")
+                rec = ws.evaluate(hypothesis="PYTHONPATH injection attempt")
             finally:
                 if old is None:
                     os.environ.pop("PYTHONPATH", None)
                 else:
                     os.environ["PYTHONPATH"] = old
             self.assertFalse(marker.exists(), "oracle child imported a module from PYTHONPATH")
+            # The evaluation must have completed normally, not merely failed
+            # silently: evaluate() converts a crashed child into a CRASHED
+            # receipt, which would also leave the marker absent.
+            self.assertEqual(rec["verdict"], "DISCARDED")
+            self.assertIsNotNone(rec["dev_loss"])
+            self.assertTrue(math.isfinite(rec["dev_loss"]))
+            self.assertTrue(rec["invariants_ok"])
+
+    def test_11_isolated_env_excludes_all_injection_keys(self) -> None:
+        """All three loader/search-path keys are dropped by _build_isolated_env.
+
+        Direct unit check: covers LD_LIBRARY_PATH and DYLD_LIBRARY_PATH
+        without needing a platform-specific loader payload.
+        """
+        keys = ("PYTHONPATH", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH")
+        saved = {k: os.environ.get(k) for k in keys}
+        for k in keys:
+            os.environ[k] = "/tmp/kensho-must-not-leak"
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                env = _build_isolated_env(Path(td))
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+        for k in keys:
+            self.assertNotIn(k, env)
 
 
 
