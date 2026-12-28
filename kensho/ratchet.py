@@ -571,19 +571,43 @@ class KenshoWorkspace:
         return f"trial-{n:04d}"
 
     @staticmethod
+    def _paired_sigma(state: dict[str, Any]) -> float | None:
+        """The current anchor's paired-difference sigma, if it has one.
+
+        sigma_paired is anchor-bound state: it is measured by the Stage-2
+        gate that *created* the current anchor (a KEPT or LEASE_MERGED
+        candidate) and stored in the anchor record, so every rollback
+        that restores an anchor (lease abort/prune, holdout rollback)
+        restores its sigma with it. A discarded candidate never writes
+        it: one heterogeneous outlier gate must not be able to blind the
+        Stage-1 screen for every later step.
+        """
+        anchor = state.get("dev_anchor") or {}
+        paired = anchor.get("sigma_paired", state.get("sigma_paired"))
+        return None if paired is None else float(paired)
+
+    @staticmethod
     def _noise_sigma(state: dict[str, Any]) -> float:
-        """Sigma for noise thresholds: paired differences, not levels.
+        """Sigma for Dev noise thresholds: paired differences, not levels.
 
         sigma_seed is stdev of loss levels across seeds and is dominated
         by seed difficulty eta(s) -- the component Paired CRN cancels.
-        Once a Stage-2 gate has measured sigma_paired = stdev(d_j), that
-        is the noise the thresholds must scale with. Before the first
-        gate (and in workspaces created before sigma_paired existed) we
-        fall back to sigma_seed, preserving the old behaviour.
+        Once an anchor carries sigma_paired = stdev(d_j) from the gate
+        that created it, that is the noise the Dev thresholds (Stage-1
+        screen, single-seed win threshold) must scale with. Before the
+        first kept gate (and in workspaces created before sigma_paired
+        existed) we fall back to sigma_seed, preserving the old
+        behaviour.
+
+        This is a Dev statistic only. The Chamber B (Holdout) audit
+        fallback deliberately does NOT use it: Dev paired dispersion is
+        not measured Holdout paired uncertainty, and a discarded Dev
+        candidate must not be able to widen the Holdout acceptance
+        tolerance for a pending anchor.
         """
-        paired = state.get("sigma_paired")
+        paired = KenshoWorkspace._paired_sigma(state)
         if paired is not None:
-            return float(paired)
+            return paired
         return float(state.get("sigma_seed", 0.0))
 
     def _win_threshold(self, cfg: dict[str, Any], state: dict[str, Any]) -> float:
@@ -764,9 +788,22 @@ class KenshoWorkspace:
             anchor_s0_loss = float(seed_losses_map.get(str(run_seed), anchor_loss))
             stage1_eff_gain = anchor_s0_loss - (dev_res.loss + mdl_penalty)
             tail_blocked_s0 = bool(cfg["require_non_diverging_tail"]) and dev_res.diverging_tail
+            # The screen is a throughput heuristic, not a statistical
+            # decision (the paired gate is). A degenerate sigma_paired of
+            # exactly 0.0 -- e.g. a deterministic cartridge after a uniform
+            # kept step -- cannot distinguish "true zero paired noise"
+            # from "heterogeneity not measured yet", and using it as the
+            # screen sigma would absorb: every heterogeneous candidate
+            # whose screen seed dips below -min_improvement would be
+            # discarded before Stage 2 could ever re-measure sigma. So
+            # for screening only, an exact-zero paired sigma falls back
+            # to the level sigma; the win threshold keeps the paired one.
+            screen_sigma = self._noise_sigma(state)
+            if screen_sigma == 0.0:
+                screen_sigma = float(state.get("sigma_seed", 0.0))
             screen_margin = max(
                 float(cfg["min_improvement"]),
-                1.5 * self._noise_sigma(state),
+                1.5 * screen_sigma,
                 1e-4,
             )
 
@@ -963,11 +1000,14 @@ class KenshoWorkspace:
                 any_tail_blocked = bool(cfg["require_non_diverging_tail"]) and reported_diverging
                 cand_seed_map = {str(s): round(l, 6) for s, l in zip(p_seeds, cand_losses)}
                 new_sigma = round(statistics.stdev(cand_losses), 6)
-                # Every completed gate measures paired-difference noise,
-                # whatever the verdict: the verdict judges the mean of
-                # d_j, sigma_paired is their dispersion. (The constant
-                # mdl_penalty shifts d_j without changing its stdev.)
-                state["sigma_paired"] = round(
+                # This gate's paired-difference dispersion. It becomes the
+                # workspace sigma_paired ONLY if this candidate becomes the
+                # new anchor (KEPT / LEASE_MERGED below): sigma_paired is
+                # anchor-bound, so a discarded candidate -- in particular
+                # one heterogeneous outlier -- cannot move the thresholds
+                # every later step is judged by. (The constant mdl_penalty
+                # shifts d_j without changing its stdev.)
+                gate_paired_sigma = round(
                     statistics.stdev(
                         [a - c for a, c in zip(anc_losses, cand_losses)]
                     ),
@@ -985,12 +1025,14 @@ class KenshoWorkspace:
                         shutil.copyfile(genome_p, self.snaps_dir / "dev_anchor.py")
                         shutil.copyfile(genome_p, self.trial_snaps_dir / f"{trial_id}.py")
                         state["sigma_seed"] = new_sigma
+                        state["sigma_paired"] = gate_paired_sigma
                         state["calibrated"] = True
                         state["dev_anchor"] = {
                             "trial_id": trial_id,
                             "dev_loss": round(mean_cand, 6),
                             "seed_losses": cand_seed_map,
                             "sigma_seed": new_sigma,
+                            "sigma_paired": gate_paired_sigma,
                             "ast_nodes": comp.ast_nodes,
                             "code_lines": comp.code_lines,
                             "genome_sha256": g_hash,
@@ -1011,12 +1053,14 @@ class KenshoWorkspace:
                         shutil.copyfile(genome_p, self.snaps_dir / "dev_anchor.py")
                         shutil.copyfile(genome_p, self.trial_snaps_dir / f"{trial_id}.py")
                         state["sigma_seed"] = new_sigma
+                        state["sigma_paired"] = gate_paired_sigma
                         state["calibrated"] = True
                         state["dev_anchor"] = {
                             "trial_id": trial_id,
                             "dev_loss": round(mean_cand, 6),
                             "seed_losses": cand_seed_map,
                             "sigma_seed": new_sigma,
+                            "sigma_paired": gate_paired_sigma,
                             "ast_nodes": comp.ast_nodes,
                             "code_lines": comp.code_lines,
                             "genome_sha256": g_hash,
@@ -1291,7 +1335,14 @@ class KenshoWorkspace:
                 t_crit = student_t_quantile(1.0 - float(cfg.get("paired_alpha", 0.05)), len(eval_seeds) - 1)
                 tol = max(float(cfg["holdout_tolerance"]), t_crit * se_hold)
             else:
-                sigma_eff = self._noise_sigma(state) / (len(eval_seeds) ** 0.5)
+                # Legacy fallback (no paired Holdout seed map): keep the
+                # pre-sigma_paired behaviour exactly. This tolerance guards
+                # Holdout acceptance, so it scales with the level statistic
+                # sigma_seed, never with sigma_paired -- that is a Dev
+                # dispersion measured on the last arbitrary Dev candidate,
+                # and a discarded heterogeneous candidate could otherwise
+                # widen Holdout acceptance for an unchanged pending anchor.
+                sigma_eff = float(state.get("sigma_seed", 0.0)) / (len(eval_seeds) ** 0.5)
                 tol = max(float(cfg["holdout_tolerance"]), float(cfg["noise_k"]) * sigma_eff)
 
             decision = evaluate_reusable_holdout(
@@ -1327,6 +1378,7 @@ class KenshoWorkspace:
                 "dev_loss": cur_dev["dev_loss"],
                 "seed_losses": dict(cur_dev.get("seed_losses") or {}),
                 "sigma_seed": float(cur_dev.get("sigma_seed", state.get("sigma_seed", 0.0))),
+                "sigma_paired": cur_dev.get("sigma_paired"),
                 "ast_nodes": cur_dev["ast_nodes"],
                 "code_lines": cur_dev["code_lines"],
                 "genome_sha256": cur_dev["genome_sha256"],
@@ -1379,11 +1431,13 @@ class KenshoWorkspace:
         shutil.copyfile(self.snaps_dir / "verified_anchor.py", self.snaps_dir / "dev_anchor.py")
         restored_sigma = float(prev_verified.get("sigma_seed", state.get("sigma_seed", 0.0)))
         state["sigma_seed"] = restored_sigma
+        state["sigma_paired"] = prev_verified.get("sigma_paired")
         state["dev_anchor"] = {
             "trial_id": prev_verified["trial_id"],
             "dev_loss": prev_verified["dev_loss"],
             "seed_losses": dict(prev_verified.get("seed_losses") or {}),
             "sigma_seed": restored_sigma,
+            "sigma_paired": prev_verified.get("sigma_paired"),
             "ast_nodes": prev_verified["ast_nodes"],
             "code_lines": prev_verified["code_lines"],
             "genome_sha256": prev_verified["genome_sha256"],
@@ -1681,7 +1735,7 @@ class KenshoWorkspace:
             "time_budget_s": cfg["time_budget_s"],
             "calibrated": state["calibrated"],
             "sigma_seed": state["sigma_seed"],
-            "sigma_paired": state.get("sigma_paired"),
+            "sigma_paired": self._paired_sigma(state),
             "win_threshold": round(self._win_threshold(cfg, state), 6),
             "dev_anchor": state["dev_anchor"],
             "verified_anchor": {
