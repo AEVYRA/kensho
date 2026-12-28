@@ -443,6 +443,9 @@ class KenshoWorkspace:
             "next_trial_num": 1,
             "metric": dev_results[0].metric_name,
             "sigma_seed": sigma_seed,
+            # Noise sigma of paired differences d_j; unknown until the
+            # first completed Stage-2 gate measures it (see _noise_sigma).
+            "sigma_paired": None,
             "calibrated": len(eval_seeds) >= 2,
             "dev_anchor": dict(anchor_obj),
             "verified_anchor": {
@@ -567,8 +570,24 @@ class KenshoWorkspace:
         state["next_trial_num"] = n + 1
         return f"trial-{n:04d}"
 
+    @staticmethod
+    def _noise_sigma(state: dict[str, Any]) -> float:
+        """Sigma for noise thresholds: paired differences, not levels.
+
+        sigma_seed is stdev of loss levels across seeds and is dominated
+        by seed difficulty eta(s) -- the component Paired CRN cancels.
+        Once a Stage-2 gate has measured sigma_paired = stdev(d_j), that
+        is the noise the thresholds must scale with. Before the first
+        gate (and in workspaces created before sigma_paired existed) we
+        fall back to sigma_seed, preserving the old behaviour.
+        """
+        paired = state.get("sigma_paired")
+        if paired is not None:
+            return float(paired)
+        return float(state.get("sigma_seed", 0.0))
+
     def _win_threshold(self, cfg: dict[str, Any], state: dict[str, Any]) -> float:
-        return max(float(cfg["min_improvement"]), float(cfg["noise_k"]) * float(state.get("sigma_seed", 0.0)))
+        return max(float(cfg["min_improvement"]), float(cfg["noise_k"]) * self._noise_sigma(state))
 
     def _handle_failure_rollback(
         self,
@@ -747,7 +766,7 @@ class KenshoWorkspace:
             tail_blocked_s0 = bool(cfg["require_non_diverging_tail"]) and dev_res.diverging_tail
             screen_margin = max(
                 float(cfg["min_improvement"]),
-                1.5 * float(state.get("sigma_seed", 0.0)),
+                1.5 * self._noise_sigma(state),
                 1e-4,
             )
 
@@ -944,6 +963,16 @@ class KenshoWorkspace:
                 any_tail_blocked = bool(cfg["require_non_diverging_tail"]) and reported_diverging
                 cand_seed_map = {str(s): round(l, 6) for s, l in zip(p_seeds, cand_losses)}
                 new_sigma = round(statistics.stdev(cand_losses), 6)
+                # Every completed gate measures paired-difference noise,
+                # whatever the verdict: the verdict judges the mean of
+                # d_j, sigma_paired is their dispersion. (The constant
+                # mdl_penalty shifts d_j without changing its stdev.)
+                state["sigma_paired"] = round(
+                    statistics.stdev(
+                        [a - c for a, c in zip(anc_losses, cand_losses)]
+                    ),
+                    6,
+                )
 
                 if lease is None:
                     if any_tail_blocked:
@@ -1262,7 +1291,7 @@ class KenshoWorkspace:
                 t_crit = student_t_quantile(1.0 - float(cfg.get("paired_alpha", 0.05)), len(eval_seeds) - 1)
                 tol = max(float(cfg["holdout_tolerance"]), t_crit * se_hold)
             else:
-                sigma_eff = float(state.get("sigma_seed", 0.0)) / (len(eval_seeds) ** 0.5)
+                sigma_eff = self._noise_sigma(state) / (len(eval_seeds) ** 0.5)
                 tol = max(float(cfg["holdout_tolerance"]), float(cfg["noise_k"]) * sigma_eff)
 
             decision = evaluate_reusable_holdout(
@@ -1652,6 +1681,7 @@ class KenshoWorkspace:
             "time_budget_s": cfg["time_budget_s"],
             "calibrated": state["calibrated"],
             "sigma_seed": state["sigma_seed"],
+            "sigma_paired": state.get("sigma_paired"),
             "win_threshold": round(self._win_threshold(cfg, state), 6),
             "dev_anchor": state["dev_anchor"],
             "verified_anchor": {

@@ -40,7 +40,7 @@ $$d_j = L_{\text{dev}}(g^\star, s_j) - \Big(L_{\text{dev}}(g_t, s_j) + \lambda_{
 
 To preserve high throughput under fixed compute budgets, Kensho executes a **two-stage sequential gate**:
 
-1. **Stage 1 (Fast Screen):** Evaluate $g_t$ on primary seed $s_1$. Immediately abort on `CRASHED`, `BROKEN_INVARIANT`, diverging tail, or clear single-seed regression $d_1 < -\max(\Delta_{\min}, 1.5\hat{\sigma}_{\text{seed}})$.
+1. **Stage 1 (Fast Screen):** Evaluate $g_t$ on primary seed $s_1$. Immediately abort on `CRASHED`, `BROKEN_INVARIANT`, diverging tail, or clear single-seed regression $d_1 < -\max(\Delta_{\min}, 1.5\hat{\sigma}_{\text{paired}})$, where $\hat{\sigma}_{\text{paired}} = \operatorname{stdev}(d_j)$ from the most recent completed Stage-2 gate (falling back to the level statistic $\hat{\sigma}_{\text{seed}}$ before the first gate, since seed difficulty $\eta(s)$ must not set noise thresholds).
 2. **Stage 2 (Balanced `AB/BA` Paired CRN):** Promising candidates are evaluated contemporaneously alongside reference anchor $g^\star$ across all $s_j \in \mathcal{S}$ using alternating `BA` / `AB` execution order (canceling linear CPU thermal/clock drift under wall-clock budgets). Using exact pure-Python regularized incomplete beta quantiles $t_{1-\alpha, M-1}$ (`kensho/stats.py`), candidate $g_t$ is accepted iff:
 
 $$\bar{d} \ge \Delta_{\min}, \qquad \operatorname{LCB}_{1-\alpha}(d) = \bar{d} - t_{1-\alpha, M-1}\frac{s_d}{\sqrt{M}} \ge 0, \qquad \frac{1}{M}\sum_{j=1}^M \mathbb{I}[d_j > 0] \ge \pi_{\min}$$

@@ -607,6 +607,41 @@ class KenshoV02Tests(unittest.TestCase):
                 chk = verify_laws(laws_p, load_ledger(tmp), require_predicates=True)
                 self.assertFalse(chk["ok"], msg=f"Expected failure for {bad_law!r}, got {chk}")
 
+    def test_sigma_paired_from_differences_not_levels(self) -> None:
+        # Audit D-6: after a KEPT candidate, sigma_seed became stdev of the
+        # candidate's loss *levels*, dominated by seed difficulty eta(s) --
+        # exactly what Paired CRN cancels. Thresholds (Stage-1 screen,
+        # single-seed win threshold, audit fallback) must use the stdev of
+        # paired differences d_j instead; sigma_seed stays descriptive.
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            ws, _, _, genome_p = self._init_v02_ws(tmp)
+            # No paired gate yet: sigma_paired unknown, thresholds fall back
+            # to the calibrated level sigma (old behaviour, old workspaces).
+            st0 = ws.status()
+            self.assertIsNone(st0["sigma_paired"])
+            self.assertGreater(st0["win_threshold"], 0.30)
+
+            # Uniform +0.040 win: levels still vary hugely across seeds
+            # (sigma_seed > 0.30) but paired differences are constant.
+            genome_p.write_text(_make_v02_genome(2.960, 2.970, 2.980), encoding="utf-8")
+            r_win = ws.evaluate(hypothesis="Uniform +0.040 across paired seeds")
+            self.assertEqual(r_win["verdict"], "KEPT", msg=str(r_win))
+            st1 = ws.status()
+            self.assertGreater(st1["sigma_seed"], 0.30)  # descriptive, unchanged
+            self.assertAlmostEqual(st1["sigma_paired"], 0.0, places=6)
+            # win_threshold now floors at min_improvement, not 1.5*0.39.
+            self.assertAlmostEqual(st1["win_threshold"], 0.015, places=6)
+
+            # A clear -0.050 regression on the screen seed is now caught by
+            # Stage 1 (margin = max(0.015, 1.5*sigma_paired)); with the old
+            # level sigma the margin was ~0.58 and it escalated to Stage 2.
+            genome_p.write_text(_make_v02_genome(3.010, 3.020), encoding="utf-8")
+            r_reg = ws.evaluate(hypothesis="Uniform -0.050 regression")
+            self.assertEqual(r_reg["verdict"], "DISCARDED")
+            self.assertIn("stage1_screen_regression", r_reg["reason"])
+            self.assertNotIn("paired_gate", r_reg)
+
 
 class ConcurrentWriteJsonTests(unittest.TestCase):
     def test_concurrent_writers_do_not_collide_on_tmp_path(self) -> None:
