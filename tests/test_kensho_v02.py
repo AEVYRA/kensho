@@ -746,7 +746,25 @@ class KenshoV02Tests(unittest.TestCase):
             # The discarded Dev trial must not change the fallback audit
             # tolerance for the same pending anchor: the 0.500 Holdout
             # regression exceeds the legacy ~0.318 tolerance and rolls back.
-            res = ws.audit()
+            # Assert the tolerance itself, not just the verdict: with the
+            # anchor-bound design sigma_paired stays 0.0, so a regression
+            # back to _noise_sigma in audit() would give tolerance 0.015
+            # and STILL roll back the 0.500 regression -- the verdict
+            # alone cannot distinguish the promised legacy fallback from
+            # that over-tightened one. Capture the tolerance argument
+            # passed to evaluate_reusable_holdout and pin it to
+            # max(holdout_tolerance, noise_k * sigma_seed / sqrt(n)).
+            from kensho.stats import evaluate_reusable_holdout as _real_holdout
+
+            with mock.patch(
+                "kensho.ratchet.evaluate_reusable_holdout", wraps=_real_holdout
+            ) as holdout_spy:
+                res = ws.audit()
+            self.assertEqual(holdout_spy.call_count, 1)
+            tol_used = holdout_spy.call_args.kwargs["tolerance"]
+            expected_tol = max(0.015, 1.5 * st["sigma_seed"] / (4 ** 0.5))
+            self.assertAlmostEqual(tol_used, expected_tol, places=6)
+            self.assertAlmostEqual(tol_used, 0.318198, places=6)
             self.assertEqual(res["verdict"], "HOLDOUT_ROLLBACK", msg=str(res))
             # The rollback restores the previous verified anchor wholesale,
             # including its (absent) sigma_paired -- the rolled-back

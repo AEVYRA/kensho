@@ -1338,10 +1338,12 @@ class KenshoWorkspace:
                 # Legacy fallback (no paired Holdout seed map): keep the
                 # pre-sigma_paired behaviour exactly. This tolerance guards
                 # Holdout acceptance, so it scales with the level statistic
-                # sigma_seed, never with sigma_paired -- that is a Dev
-                # dispersion measured on the last arbitrary Dev candidate,
-                # and a discarded heterogeneous candidate could otherwise
-                # widen Holdout acceptance for an unchanged pending anchor.
+                # sigma_seed, never with sigma_paired -- that is an
+                # anchor-bound Dev dispersion, not measured Holdout
+                # uncertainty, and substituting it would change (widen or
+                # over-tighten) the promised legacy tolerance; in
+                # particular a discarded Dev candidate must not be able
+                # to change this fallback for an unchanged pending anchor.
                 sigma_eff = float(state.get("sigma_seed", 0.0)) / (len(eval_seeds) ** 0.5)
                 tol = max(float(cfg["holdout_tolerance"]), float(cfg["noise_k"]) * sigma_eff)
 
