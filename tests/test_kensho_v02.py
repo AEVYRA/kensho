@@ -607,6 +607,185 @@ class KenshoV02Tests(unittest.TestCase):
                 chk = verify_laws(laws_p, load_ledger(tmp), require_predicates=True)
                 self.assertFalse(chk["ok"], msg=f"Expected failure for {bad_law!r}, got {chk}")
 
+    def test_sigma_paired_from_differences_not_levels(self) -> None:
+        # Audit D-6: after a KEPT candidate, sigma_seed became stdev of the
+        # candidate's loss *levels*, dominated by seed difficulty eta(s) --
+        # exactly what Paired CRN cancels. Dev thresholds (Stage-1 screen,
+        # single-seed win threshold) must use the stdev of paired
+        # differences d_j instead; sigma_seed stays descriptive. The
+        # Chamber B audit fallback is NOT one of those thresholds -- see
+        # test_discarded_gate_sigma_paired_cannot_widen_holdout_audit_fallback.
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            ws, _, _, genome_p = self._init_v02_ws(tmp)
+            # No paired gate yet: sigma_paired unknown, thresholds fall back
+            # to the calibrated level sigma (old behaviour, old workspaces).
+            st0 = ws.status()
+            self.assertIsNone(st0["sigma_paired"])
+            self.assertGreater(st0["win_threshold"], 0.30)
+
+            # Uniform +0.040 win: levels still vary hugely across seeds
+            # (sigma_seed > 0.30) but paired differences are constant.
+            genome_p.write_text(_make_v02_genome(2.960, 2.970, 2.980), encoding="utf-8")
+            r_win = ws.evaluate(hypothesis="Uniform +0.040 across paired seeds")
+            self.assertEqual(r_win["verdict"], "KEPT", msg=str(r_win))
+            st1 = ws.status()
+            self.assertGreater(st1["sigma_seed"], 0.30)  # descriptive, unchanged
+            self.assertAlmostEqual(st1["sigma_paired"], 0.0, places=6)
+            # win_threshold now floors at min_improvement, not 1.5*0.39.
+            self.assertAlmostEqual(st1["win_threshold"], 0.015, places=6)
+
+            # A uniform -0.050 regression is still DISCARDED, but now by
+            # the paired gate, not the screen: sigma_paired is exactly 0.0
+            # here, and an exact-zero screen sigma would be an absorbing
+            # state (see test_zero_sigma_paired_does_not_absorb_heterogeneous),
+            # so the screen falls back to the level sigma (margin ~0.58)
+            # and lets Stage 2 decide. The discarded gate must not move
+            # the anchor's sigma_paired either.
+            genome_p.write_text(_make_v02_genome(3.010, 3.020), encoding="utf-8")
+            r_reg = ws.evaluate(hypothesis="Uniform -0.050 regression")
+            self.assertEqual(r_reg["verdict"], "DISCARDED")
+            self.assertNotIn("stage1_screen_regression", r_reg["reason"])
+            self.assertAlmostEqual(ws.status()["sigma_paired"], 0.0, places=6)
+
+    def test_discarded_outlier_gate_cannot_blind_stage1_screen(self) -> None:
+        # Regime: if sigma_paired were taken from the last arbitrary gate,
+        # one discarded outlier (a single seed degrading by +50) would set
+        # it to ~25 and the Stage-1 screen margin to ~37.5, effectively
+        # disabling the screen for every later step. sigma_paired is
+        # anchor-bound, so the outlier gate must leave it untouched.
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            ws, _, _, genome_p = self._init_v02_ws(tmp)
+            genome_p.write_text(_make_v02_genome(2.960, 2.970, 2.980), encoding="utf-8")
+            r_win = ws.evaluate(hypothesis="Uniform +0.040 across paired seeds")
+            self.assertEqual(r_win["verdict"], "KEPT", msg=str(r_win))
+            self.assertAlmostEqual(ws.status()["sigma_paired"], 0.0, places=6)
+
+            genome_p.write_text(
+                _make_v02_genome(2.960, 2.970, per_seed_bonus={29: -50.0}),
+                encoding="utf-8",
+            )
+            r_out = ws.evaluate(hypothesis="One-seed -50 outlier, discarded at gate")
+            self.assertEqual(r_out["verdict"], "DISCARDED", msg=str(r_out))
+            st = ws.status()
+            self.assertAlmostEqual(st["sigma_paired"], 0.0, places=6)
+            self.assertAlmostEqual(st["win_threshold"], 0.015, places=6)
+
+    def test_zero_sigma_paired_does_not_absorb_heterogeneous(self) -> None:
+        # Regime: on a deterministic cartridge a uniform kept step makes
+        # sigma_paired exactly 0.0. If the Stage-1 screen used that as its
+        # sigma, any heterogeneous hypothesis whose screen seed dips below
+        # -min_improvement would be discarded before Stage 2 -- and sigma
+        # could never leave zero again. The screen therefore falls back
+        # to the level sigma on an exact-zero paired sigma, and this
+        # heterogeneous candidate (screen seed -0.02, other seeds +0.20)
+        # must reach the paired gate and be KEPT on its mean.
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            ws, _, _, genome_p = self._init_v02_ws(tmp)
+            genome_p.write_text(_make_v02_genome(2.960, 2.970, 2.980), encoding="utf-8")
+            r_win = ws.evaluate(hypothesis="Uniform +0.040 across paired seeds")
+            self.assertEqual(r_win["verdict"], "KEPT", msg=str(r_win))
+            self.assertAlmostEqual(ws.status()["sigma_paired"], 0.0, places=6)
+
+            genome_p.write_text(
+                _make_v02_genome(
+                    2.960, 2.970,
+                    per_seed_bonus={11: -0.02, 29: 0.20, 47: 0.20, 71: 0.20},
+                ),
+                encoding="utf-8",
+            )
+            r_het = ws.evaluate(hypothesis="Heterogeneous: bad screen seed, good mean")
+            self.assertNotIn("stage1_screen_regression", r_het["reason"])
+            self.assertEqual(r_het["verdict"], "KEPT", msg=str(r_het))
+
+    def test_discarded_gate_sigma_paired_cannot_widen_holdout_audit_fallback(self) -> None:
+        # Athena review of PR #3 (f79bd4d): audit() must not use the last
+        # Dev candidate's sigma_paired in the legacy fallback (missing
+        # paired Holdout seed map). A discarded heterogeneous candidate
+        # would otherwise widen the Holdout acceptance tolerance for the
+        # same pending anchor: here sigma_seed=0.424264 gives a legacy
+        # tolerance of max(0.015, 1.5*0.424264/sqrt(4)) ~= 0.318, while
+        # sigma_paired=1.732051 would give ~= 1.299 -- enough to promote an
+        # anchor whose Holdout regressed by 0.500. No real Holdout/Exam
+        # data is involved: the vault seed map is cleared synthetically.
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            ws, _, _, genome_p = self._init_v02_ws(tmp, audit_every_k_wins=99)
+
+            # Pending anchor: uniform Dev +0.040 win, Holdout -0.500.
+            genome_p.write_text(_make_v02_genome(2.960, 3.510), encoding="utf-8")
+            r_win = ws.evaluate(hypothesis="Uniform dev win, holdout regression")
+            self.assertEqual(r_win["verdict"], "KEPT", msg=str(r_win))
+
+            # Completed but DISCARDED heterogeneous gate: paired differences
+            # are +/-1.5 across seeds (dispersion ~1.732), but sigma_paired
+            # is anchor-bound -- a discarded candidate never writes it, so
+            # it stays at the pending anchor's 0.0 and sigma_seed at the
+            # anchor's level statistic.
+            genome_p.write_text(
+                _make_v02_genome(
+                    2.960, 3.510,
+                    per_seed_bonus={11: 1.5, 29: -1.5, 47: 1.5, 71: -1.5},
+                ),
+                encoding="utf-8",
+            )
+            r_disc = ws.evaluate(hypothesis="Heterogeneous discarded candidate")
+            self.assertEqual(r_disc["verdict"], "DISCARDED", msg=str(r_disc))
+            st = ws.status()
+            self.assertAlmostEqual(st["sigma_paired"], 0.0, places=6)
+            self.assertAlmostEqual(st["sigma_seed"], 0.424264, places=6)
+
+            # Synthetic legacy workspace: no paired Holdout seed map, so
+            # audit() takes the fallback tolerance path.
+            vault = json.loads(ws.vault_path.read_text(encoding="utf-8"))
+            vault["verified_holdout_seed_losses"] = {}
+            _write_json(ws.vault_path, vault, private=True)
+
+            # The discarded Dev trial must not change the fallback audit
+            # tolerance for the same pending anchor: the 0.500 Holdout
+            # regression exceeds the legacy ~0.318 tolerance and rolls back.
+            # Assert the tolerance itself, not just the verdict: with the
+            # anchor-bound design sigma_paired stays 0.0, so a regression
+            # back to _noise_sigma in audit() would give tolerance 0.015
+            # and STILL roll back the 0.500 regression -- the verdict
+            # alone cannot distinguish the promised legacy fallback from
+            # that over-tightened one. Capture the tolerance argument
+            # passed to evaluate_reusable_holdout and pin it to
+            # max(holdout_tolerance, noise_k * sigma_seed / sqrt(n)).
+            from kensho.stats import evaluate_reusable_holdout as _real_holdout
+
+            with mock.patch(
+                "kensho.ratchet.evaluate_reusable_holdout", wraps=_real_holdout
+            ) as holdout_spy:
+                res = ws.audit()
+            self.assertEqual(holdout_spy.call_count, 1)
+            tol_used = holdout_spy.call_args.kwargs["tolerance"]
+            expected_tol = max(0.015, 1.5 * st["sigma_seed"] / (4 ** 0.5))
+            self.assertAlmostEqual(tol_used, expected_tol, places=6)
+            self.assertAlmostEqual(tol_used, 0.318198, places=6)
+            self.assertEqual(res["verdict"], "HOLDOUT_ROLLBACK", msg=str(res))
+            # The rollback restores the previous verified anchor wholesale,
+            # including its (absent) sigma_paired -- the rolled-back
+            # anchor's 0.0 must not survive as workspace state.
+            self.assertIsNone(ws.status()["sigma_paired"])
+
+    def test_old_workspace_without_sigma_paired_defaults_safely(self) -> None:
+        # Workspaces created before sigma_paired existed have no such key
+        # in state.json: status and Dev thresholds must fall back to the
+        # level statistic sigma_seed instead of failing or zeroing out.
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            ws, _, _, _ = self._init_v02_ws(tmp)
+            state = json.loads(ws.state_path.read_text(encoding="utf-8"))
+            state.pop("sigma_paired", None)
+            _write_json(ws.state_path, state)
+            st = ws.status()
+            self.assertIsNone(st["sigma_paired"])
+            self.assertGreater(st["sigma_seed"], 0.30)
+            self.assertGreater(st["win_threshold"], 0.30)
+
 
 class ConcurrentWriteJsonTests(unittest.TestCase):
     def test_concurrent_writers_do_not_collide_on_tmp_path(self) -> None:
