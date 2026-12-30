@@ -1,0 +1,14 @@
+kensho checkout: /tmp/kensho-lock-check
+
+[A] concurrent start_lease x2
+    child results: [{"ok": true, "hypothesis": "lease-B", "total_steps": 3}, {"ok": true, "hypothesis": "lease-A", "total_steps": 2}]
+    final state.lease: {"hypothesis": "lease-A", "total_steps": 2}
+    both reported success: True -> one lease lost: True
+
+[B] concurrent evaluate x2
+    child results: [{"ok": true, "trial_id": "trial-0001", "verdict": "DISCARDED"}, {"ok": true, "trial_id": "trial-0001", "verdict": "DISCARDED"}]
+    ledger trial_ids: ['trial-0000', 'trial-0001', 'trial-0001']
+    final next_trial_num: 2 (sequential execution would give 3)
+    duplicate trial-0001 in ledger: True; lost next_trial_num increment: True
+
+RESULT: LOST UPDATE REPRODUCED
